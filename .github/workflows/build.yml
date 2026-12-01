@@ -1,0 +1,125 @@
+name: Build Clicker IPA
+on:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Compile native iOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > Clicker.swift <<'SWIFT'
+          import SwiftUI
+          import UIKit
+
+          @main
+          struct ClickerApp: App {
+              var body: some Scene {
+                  WindowGroup { ClickerView() }
+              }
+          }
+
+          struct ClickerView: View {
+              @AppStorage("score") private var score = 0
+              @AppStorage("best") private var best = 0
+              @State private var confirmReset = false
+              private let accent = Color(red: 0.79, green: 0.98, blue: 0.34)
+
+              var body: some View {
+                  ZStack {
+                      Color(red: 0.055, green: 0.065, blue: 0.08).ignoresSafeArea()
+                      VStack(spacing: 24) {
+                          HStack {
+                              Text("CLICK / 01").font(.system(.caption, design: .monospaced).weight(.bold)).tracking(3)
+                              Spacer()
+                              Button { confirmReset = true } label: {
+                                  Image(systemName: "arrow.counterclockwise").font(.title3).padding(12)
+                              }.accessibilityLabel("Сбросить счёт")
+                          }.foregroundStyle(.white.opacity(0.65))
+                          Spacer()
+                          Text("НАЖАТИЯ").font(.caption.weight(.semibold)).tracking(4).foregroundStyle(.secondary)
+                          Text(score.formatted()).font(.system(size: 76, weight: .heavy, design: .rounded)).monospacedDigit().minimumScaleFactor(0.25).lineLimit(1).foregroundStyle(.white)
+                          Text("Рекорд: \(best)").font(.subheadline.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+                          Button {
+                              if score < Int.max { score += 1 }
+                              best = max(best, score)
+                              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                          } label: {
+                              VStack(spacing: 12) {
+                                  Image(systemName: "hand.tap.fill").font(.system(size: 44, weight: .medium))
+                                  Text("+1").font(.system(size: 28, weight: .bold, design: .rounded))
+                              }.frame(width: 214, height: 214)
+                              .foregroundStyle(.black)
+                              .background(accent, in: Circle())
+                          }.buttonStyle(TapStyle()).accessibilityLabel("Добавить одно нажатие")
+                          Spacer()
+                          Text("Прогресс сохраняется автоматически").font(.caption).foregroundStyle(.white.opacity(0.4))
+                      }.padding(24)
+                  }.preferredColorScheme(.dark)
+                  .alert("Сбросить счёт?", isPresented: $confirmReset) {
+                      Button("Отмена", role: .cancel) {}
+                      Button("Сбросить", role: .destructive) { score = 0 }
+                  } message: { Text("Рекорд останется сохранённым.") }
+              }
+          }
+
+          struct TapStyle: ButtonStyle {
+              func makeBody(configuration: Configuration) -> some View {
+                  configuration.label.scaleEffect(configuration.isPressed ? 0.94 : 1)
+                      .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+              }
+          }
+          SWIFT
+          cat > project.yml <<'PROJECT'
+          name: Clicker
+          options:
+            deploymentTarget:
+              iOS: '16.0'
+          targets:
+            Clicker:
+              type: application
+              platform: iOS
+              sources:
+                - Clicker.swift
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: app.tapdemo.clicker
+                  PRODUCT_NAME: Clicker
+                  GENERATE_INFOPLIST_FILE: YES
+                  INFOPLIST_KEY_CFBundleDisplayName: Clicker
+                  INFOPLIST_KEY_UILaunchScreen_Generation: YES
+                  MARKETING_VERSION: '1.0'
+                  CURRENT_PROJECT_VERSION: '1'
+                  TARGETED_DEVICE_FAMILY: '1'
+                  SWIFT_VERSION: '5.0'
+                  CODE_SIGNING_ALLOWED: NO
+          schemes:
+            Clicker:
+              build:
+                targets:
+                  Clicker: all
+          PROJECT
+          if ! command -v xcodegen >/dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+          xcodebuild -project Clicker.xcodeproj -scheme Clicker -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          APP="$PWD/build/Build/Products/Release-iphoneos/Clicker.app"
+          test -f "$APP/Clicker"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry Clicker.ipa Payload)
+          unzip -t dist/Clicker.ipa
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clicker-IPA
+          path: dist/Clicker.ipa
+          if-no-files-found: error
